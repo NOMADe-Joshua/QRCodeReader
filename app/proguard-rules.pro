@@ -19,3 +19,17 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Keep line numbers so a crash report from a colleague is still readable.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+
+# ScanStatus is persisted by name (ScanStatus.valueOf / .name in ScanDbHelper).
+-keepclassmembers enum com.example.labqrscanner.data.ScanStatus {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# ML Kit loads its barcode models and native bridge reflectively.
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
+-dontwarn com.google.mlkit.**

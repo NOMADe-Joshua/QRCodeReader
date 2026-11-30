@@ -26,8 +26,10 @@ object CsvExporter {
         return builder.toString()
     }
 
+    /** Comments are free text and may contain the delimiter, quotes or line breaks. */
     private fun escape(value: String): String {
-        return if (value.contains(DELIMITER) || value.contains("\"") || value.contains("\n")) {
+        val needsQuoting = value.any { it == ';' || it == '"' || it == '\n' || it == '\r' }
+        return if (needsQuoting) {
             "\"" + value.replace("\"", "\"\"") + "\""
         } else {
             value

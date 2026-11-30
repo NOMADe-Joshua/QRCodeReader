@@ -1,5 +1,6 @@
 package com.example.labqrscanner.export
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -11,44 +12,42 @@ import java.time.format.DateTimeFormatter
 
 object MailExporter {
 
+    /** Excel on Windows only detects UTF-8 in a CSV when the file starts with a BOM. */
     private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
-    fun shareAsCsv(context: Context, records: List<ScanRecord>, range: ExportRange) {
-        val csv = CsvExporter.toCsv(records)
-        share(context, records, range, csv, extension = "csv", mimeType = "text/csv")
-    }
-
-    fun shareAsTxt(context: Context, records: List<ScanRecord>, range: ExportRange) {
-        val txt = TxtExporter.toTxt(records)
-        share(context, records, range, txt, extension = "txt", mimeType = "text/plain")
-    }
-
-    private fun share(
+    fun shareAsCsv(
         context: Context,
         records: List<ScanRecord>,
         range: ExportRange,
-        content: String,
-        extension: String,
-        mimeType: String
+        statusFilter: StatusFilter
     ) {
         val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-        val file = File(exportsDir, "qr_scans_$timestamp.$extension")
+        val file = File(exportsDir, "qr_scans_${range.fileSuffix}_${statusFilter.fileSuffix}_$timestamp.csv")
 
         FileOutputStream(file).use { stream ->
             stream.write(UTF8_BOM)
-            stream.write(content.toByteArray(Charsets.UTF_8))
+            stream.write(CsvExporter.toCsv(records).toByteArray(Charsets.UTF_8))
         }
 
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val selection = "${range.label} / ${statusFilter.label}"
 
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
+            type = "text/csv"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Lab QR scan export (${range.label})")
+            // FLAG_GRANT_READ_URI_PERMISSION only covers the intent's data and
+            // clipData, not EXTRA_STREAM. Without this the share sheet cannot read
+            // the file to show a preview, and some receivers get no read access.
+            clipData = ClipData.newUri(context.contentResolver, file.name, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Lab QR scan export ($selection)")
             putExtra(
                 Intent.EXTRA_TEXT,
-                "Attached: ${records.size} scan record(s) - ${range.label}."
+                buildString {
+                    append("Attached: ").append(records.size).append(" scan record(s).\n\n")
+                    append("Time range: ").append(range.label).append('\n')
+                    append("Statuses: ").append(statusFilter.description)
+                }
             )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

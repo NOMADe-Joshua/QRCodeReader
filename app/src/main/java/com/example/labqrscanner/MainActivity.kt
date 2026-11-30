@@ -8,26 +8,42 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,9 +51,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,14 +68,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.labqrscanner.data.ScanRecord
 import com.example.labqrscanner.data.ScanRepository
 import com.example.labqrscanner.data.ScanStatus
 import com.example.labqrscanner.export.ExportRange
 import com.example.labqrscanner.export.MailExporter
+import com.example.labqrscanner.export.StatusFilter
+import com.example.labqrscanner.ui.theme.IdTextStyle
+import com.example.labqrscanner.ui.theme.KitGreen
+import com.example.labqrscanner.ui.theme.KitGreenDark
 import com.example.labqrscanner.ui.theme.LabQRScannerTheme
 import kotlinx.coroutines.launch
 
@@ -97,38 +129,65 @@ fun InventoryScreen(repository: ScanRepository) {
         }
     }
 
+    // The bar keeps the saturated KIT green in both themes. Using colorScheme.primary
+    // would turn it into a pale mint block in dark mode, far too bright next to the
+    // near-black list behind it.
+    val topBarColor = if (isSystemInDarkTheme()) KitGreenDark else KitGreen
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Lab QR Scanner") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = topBarColor,
+                    titleContentColor = Color.White,
+                    actionIconContentColor = Color.White
+                ),
                 actions = {
                     IconButton(onClick = { showExportDialog = true }) {
-                        Icon(Icons.Filled.Share, contentDescription = "Export / send by mail")
+                        Icon(Icons.Filled.Share, contentDescription = "Send scans by mail")
                     }
                 }
             )
         },
         bottomBar = {
-            BottomAppBar {
-                TextButton(onClick = { showDeleteHistoryDialog = true }) {
-                    Icon(Icons.Filled.Delete, contentDescription = null)
-                    Text(" Delete history", modifier = Modifier.padding(start = 4.dp))
+            BottomAppBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                TextButton(
+                    onClick = { showDeleteHistoryDialog = true },
+                    enabled = records.isNotEmpty(),
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.padding(start = 8.dp)
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
+                    Text("Delete history", modifier = Modifier.padding(start = 8.dp))
                 }
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { scanLauncher.launch(android.content.Intent(context, ScanActivity::class.java)) }
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "Scan QR code")
-            }
+            ExtendedFloatingActionButton(
+                text = { Text("Scan") },
+                icon = { Icon(Icons.Outlined.QrCodeScanner, contentDescription = null) },
+                onClick = {
+                    scanLauncher.launch(android.content.Intent(context, ScanActivity::class.java))
+                }
+            )
         }
     ) { padding ->
-        ScanTable(
-            records = records,
-            modifier = Modifier.padding(padding),
-            onCommentClick = { record -> editingComment = record }
-        )
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+        ) {
+            if (records.isNotEmpty()) {
+                SummaryBar(records)
+            }
+            ScanList(
+                records = records,
+                onCommentClick = { record -> editingComment = record }
+            )
+        }
     }
 
     pendingScan?.let { scannedText ->
@@ -147,22 +206,11 @@ fun InventoryScreen(repository: ScanRepository) {
 
     if (showExportDialog) {
         ExportDialog(
+            records = records,
             onDismiss = { showExportDialog = false },
-            onExportCsv = { range ->
+            onExport = { range, statusFilter, selected ->
                 showExportDialog = false
-                scope.launch {
-                    val all = repository.getAll()
-                    val filtered = range.filter(all)
-                    MailExporter.shareAsCsv(context, filtered, range)
-                }
-            },
-            onExportTxt = { range ->
-                showExportDialog = false
-                scope.launch {
-                    val all = repository.getAll()
-                    val filtered = range.filter(all)
-                    MailExporter.shareAsTxt(context, filtered, range)
-                }
+                MailExporter.shareAsCsv(context, selected, range, statusFilter)
             }
         )
     }
@@ -170,16 +218,25 @@ fun InventoryScreen(repository: ScanRepository) {
     if (showDeleteHistoryDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteHistoryDialog = false },
+            icon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
             title = { Text("Delete history?") },
-            text = { Text("This will permanently delete all ${records.size} scan record(s). This cannot be undone.") },
+            text = {
+                Text("This will permanently delete all ${records.size} scan record(s). This cannot be undone.")
+            },
             confirmButton = {
-                Button(onClick = {
-                    showDeleteHistoryDialog = false
-                    scope.launch {
-                        repository.deleteAll()
-                        refresh()
-                    }
-                }) { Text("Delete all") }
+                Button(
+                    onClick = {
+                        showDeleteHistoryDialog = false
+                        scope.launch {
+                            repository.deleteAll()
+                            refresh()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("Delete all") }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteHistoryDialog = false }) { Text("Cancel") }
@@ -202,49 +259,77 @@ fun InventoryScreen(repository: ScanRepository) {
     }
 }
 
-@Composable
-private fun ScanTable(
-    records: List<ScanRecord>,
-    modifier: Modifier = Modifier,
-    onCommentClick: (ScanRecord) -> Unit
-) {
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            TableCell("Date", weight = 0.9f, isHeader = true)
-            TableCell("Time", weight = 0.8f, isHeader = true)
-            TableCell("Unique ID", weight = 1.4f, isHeader = true)
-            TableCell("Status", weight = 0.9f, isHeader = true)
-            TableCell("Comment", weight = 1.1f, isHeader = true)
-        }
-        HorizontalDivider()
+/* ----------------------------------------------------------------- status -- */
 
-        if (records.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    "No scans yet. Tap + to scan a bottle's QR code.",
-                    modifier = Modifier.padding(24.dp)
-                )
-            }
-        } else {
-            LazyColumn {
-                items(records, key = { it.id }) { record ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onCommentClick(record) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        TableCell(record.dateDisplay, weight = 0.9f)
-                        TableCell(record.time, weight = 0.8f)
-                        TableCell(record.uniqueId, weight = 1.4f)
-                        TableCell(record.status.label, weight = 0.9f)
-                        TableCell(record.comment.ifBlank { "Add..." }, weight = 1.1f)
-                    }
-                    HorizontalDivider()
+private val ScanStatus.icon: ImageVector
+    get() = when (this) {
+        ScanStatus.OPENED -> Icons.Outlined.LockOpen
+        ScanStatus.TRASH -> Icons.Outlined.DeleteOutline
+        ScanStatus.USED -> Icons.Outlined.CheckCircle
+    }
+
+@Composable
+private fun ScanStatus.containerColor(): Color = when (this) {
+    ScanStatus.OPENED -> MaterialTheme.colorScheme.secondaryContainer
+    ScanStatus.TRASH -> MaterialTheme.colorScheme.errorContainer
+    ScanStatus.USED -> MaterialTheme.colorScheme.tertiaryContainer
+}
+
+@Composable
+private fun ScanStatus.contentColor(): Color = when (this) {
+    ScanStatus.OPENED -> MaterialTheme.colorScheme.onSecondaryContainer
+    ScanStatus.TRASH -> MaterialTheme.colorScheme.onErrorContainer
+    ScanStatus.USED -> MaterialTheme.colorScheme.onTertiaryContainer
+}
+
+@Composable
+private fun StatusChip(status: ScanStatus, modifier: Modifier = Modifier) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = status.containerColor(),
+        contentColor = status.contentColor(),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Icon(status.icon, contentDescription = null, modifier = Modifier.size(15.dp))
+            Text(
+                text = status.label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 5.dp)
+            )
+        }
+    }
+}
+
+/* ------------------------------------------------------------------- list -- */
+
+@Composable
+private fun SummaryBar(records: List<ScanRecord>) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ScanStatus.entries.forEach { status ->
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = status.containerColor(),
+                contentColor = status.contentColor(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        text = records.count { it.status == status }.toString(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(status.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
         }
@@ -252,17 +337,127 @@ private fun ScanTable(
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.TableCell(
-    text: String,
-    weight: Float,
-    isHeader: Boolean = false
+private fun ScanList(
+    records: List<ScanRecord>,
+    onCommentClick: (ScanRecord) -> Unit
 ) {
-    Text(
-        text = text,
-        modifier = Modifier.weight(weight),
-        style = if (isHeader) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium
-    )
+    if (records.isEmpty()) {
+        EmptyState()
+        return
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        items(records, key = { it.id }) { record ->
+            ScanCard(record = record, onClick = { onCommentClick(record) })
+        }
+    }
 }
+
+/**
+ * One record per card. Giving the ID and the comment the full card width - instead
+ * of a narrow table column each - is what keeps their line breaks readable.
+ */
+@Composable
+private fun ScanCard(record: ScanRecord, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    text = record.uniqueId,
+                    style = IdTextStyle,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
+                )
+                StatusChip(record.status)
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = record.dateDisplay + "  ·  " + record.time,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
+
+            if (record.comment.isNotBlank()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                Text(
+                    text = record.comment,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            } else {
+                Text(
+                    text = "Tap to add a comment",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 40.dp)
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ) {
+                Icon(
+                    Icons.Outlined.QrCodeScanner,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .padding(20.dp)
+                        .size(40.dp)
+                )
+            }
+            Text(
+                text = "No scans yet",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 20.dp)
+            )
+            Text(
+                text = "Tap Scan to read a bottle's QR code and add it to the inventory.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- dialogs -- */
 
 @Composable
 private fun StatusPickerDialog(
@@ -272,20 +467,40 @@ private fun StatusPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Scanned: $scannedText") },
+        title = { Text("Mark this bottle") },
         text = {
             Column {
-                Text("What should this bottle be marked as?")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    ScanStatus.entries.forEach { status ->
-                        Button(onClick = { onStatusChosen(status) }) {
-                            Text(status.label)
-                        }
+                    Text(
+                        text = scannedText,
+                        style = IdTextStyle,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+                Text(
+                    text = "What should this bottle be marked as?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                )
+                ScanStatus.entries.forEach { status ->
+                    Button(
+                        onClick = { onStatusChosen(status) },
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = status.containerColor(),
+                            contentColor = status.contentColor()
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                    ) {
+                        Icon(status.icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(status.label, modifier = Modifier.padding(start = 10.dp))
                     }
                 }
             }
@@ -299,40 +514,174 @@ private fun StatusPickerDialog(
 
 @Composable
 private fun ExportDialog(
+    records: List<ScanRecord>,
     onDismiss: () -> Unit,
-    onExportCsv: (ExportRange) -> Unit,
-    onExportTxt: (ExportRange) -> Unit
+    onExport: (ExportRange, StatusFilter, List<ScanRecord>) -> Unit
 ) {
-    var selected by remember { mutableStateOf(ExportRange.TODAY) }
+    var range by remember { mutableStateOf(ExportRange.TODAY) }
+    var split by remember { mutableStateOf(false) }
+    var statusFilter by remember { mutableStateOf(StatusFilter.ALL) }
+
+    val inRange = remember(records, range) { range.filter(records) }
+    // Without a split the export always covers every status.
+    val effectiveFilter = if (split) statusFilter else StatusFilter.ALL
+    val selected = remember(inRange, effectiveFilter) { effectiveFilter.filter(inRange) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Share, contentDescription = null) },
         title = { Text("Send scans by mail") },
         text = {
-            Column {
-                ExportRange.entries.forEach { range ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Start
-                    ) {
-                        RadioButton(selected = selected == range, onClick = { selected = range })
-                        Text(range.label, modifier = Modifier.padding(start = 8.dp, top = 12.dp))
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                SectionLabel("Time range")
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    ExportRange.entries.forEachIndexed { index, entry ->
+                        SegmentedButton(
+                            selected = range == entry,
+                            onClick = { range = entry },
+                            shape = SegmentedButtonDefaults.itemShape(index, ExportRange.entries.size),
+                            label = { Text(entry.shortLabel, maxLines = 1) }
+                        )
                     }
+                }
+
+                SectionLabel("Split the data?", topPadding = 20.dp)
+                OptionRow(
+                    selected = !split,
+                    title = "Do not split",
+                    subtitle = "Send every record in the time range",
+                    count = inRange.size,
+                    onClick = { split = false }
+                )
+                OptionRow(
+                    selected = split,
+                    title = "Split by status",
+                    subtitle = "Pick which records are sent",
+                    onClick = { split = true }
+                )
+
+                AnimatedVisibility(visible = split) {
+                    Column(modifier = Modifier.padding(start = 16.dp, top = 6.dp)) {
+                        StatusFilter.entries.forEach { entry ->
+                            OptionRow(
+                                selected = statusFilter == entry,
+                                title = entry.label,
+                                subtitle = entry.description,
+                                count = entry.filter(inRange).size,
+                                onClick = { statusFilter = entry }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = if (selected.isEmpty()) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    contentColor = if (selected.isEmpty()) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (selected.isEmpty()) {
+                            "Nothing to send for this selection."
+                        } else {
+                            "${selected.size} record(s) will be attached as a CSV file."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
                 }
             }
         },
         confirmButton = {
-            Row {
-                TextButton(onClick = { onExportTxt(selected) }) { Text("Send as TXT") }
-                Button(onClick = { onExportCsv(selected) }, modifier = Modifier.padding(start = 8.dp)) {
-                    Text("Send as CSV")
-                }
-            }
+            Button(
+                onClick = { onExport(range, effectiveFilter, selected) },
+                enabled = selected.isNotEmpty()
+            ) { Text("Send CSV") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun SectionLabel(text: String, topPadding: Dp = 0.dp) {
+    Text(
+        text = text.uppercase(),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = topPadding, bottom = 8.dp)
+    )
+}
+
+@Composable
+private fun OptionRow(
+    selected: Boolean,
+    title: String,
+    subtitle: String,
+    count: Int? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 4.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)
+        ) {
+            RadioButton(selected = selected, onClick = null)
+            Column(modifier = Modifier.padding(start = 6.dp).weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            count?.let {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ) {
+                    Text(
+                        text = it.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -345,16 +694,33 @@ private fun CommentEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Comment for ${record.uniqueId}") },
+        title = { Text("Comment") },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text("Comment") },
-                singleLine = false,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = record.uniqueId,
+                        style = IdTextStyle,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Comment") },
+                    placeholder = { Text("e.g. half empty, label damaged") },
+                    singleLine = false,
+                    minLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                )
+            }
         },
         confirmButton = {
             Button(onClick = { onSave(text) }) { Text("Save") }

@@ -6,10 +6,10 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.WeekFields
 import java.util.Locale
 
-enum class ExportRange(val label: String) {
-    TODAY("Today"),
-    THIS_WEEK("This week"),
-    ALL("All records");
+enum class ExportRange(val label: String, val shortLabel: String, val fileSuffix: String) {
+    TODAY("Today", "Today", "today"),
+    THIS_WEEK("This week", "Week", "week"),
+    ALL("All records", "All", "all");
 
     fun filter(records: List<ScanRecord>): List<ScanRecord> {
         if (this == ALL) return records

@@ -18,15 +18,19 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -118,17 +122,38 @@ private fun ScannerScreen(
                     onBarcodeScanned = onBarcodeScanned,
                     onInvalidBarcode = { errorMessage = "Not readable" }
                 )
-                Text(
-                    text = "Point the camera at a QR code",
+                // Viewfinder: a rounded frame the user aims at, so it is obvious
+                // where the code has to sit instead of just a raw camera image.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(260.dp)
+                        .border(
+                            width = 3.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(28.dp)
+                        )
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    contentColor = Color.White,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(24.dp)
-                )
+                        .padding(32.dp)
+                ) {
+                    Text(
+                        text = "Point the camera at a QR code",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                    )
+                }
                 errorMessage?.let { message ->
                     Text(
                         text = message,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onError,
                         textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
