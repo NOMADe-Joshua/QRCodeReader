@@ -56,6 +56,10 @@ class ScanDbHelper(context: Context) :
         writableDatabase.update(TABLE_SCANS, values, "$COL_ID = ?", arrayOf(id.toString()))
     }
 
+    fun delete(id: Long) {
+        writableDatabase.delete(TABLE_SCANS, "$COL_ID = ?", arrayOf(id.toString()))
+    }
+
     fun deleteAll() {
         writableDatabase.delete(TABLE_SCANS, null, null)
     }

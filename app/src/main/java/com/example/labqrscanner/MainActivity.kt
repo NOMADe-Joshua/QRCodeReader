@@ -9,8 +9,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +70,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +78,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -185,7 +202,13 @@ fun InventoryScreen(repository: ScanRepository) {
             }
             ScanList(
                 records = records,
-                onCommentClick = { record -> editingComment = record }
+                onCommentClick = { record -> editingComment = record },
+                onDelete = { record ->
+                    scope.launch {
+                        repository.delete(record.id)
+                        refresh()
+                    }
+                }
             )
         }
     }
@@ -339,19 +362,126 @@ private fun SummaryBar(records: List<ScanRecord>) {
 @Composable
 private fun ScanList(
     records: List<ScanRecord>,
-    onCommentClick: (ScanRecord) -> Unit
+    onCommentClick: (ScanRecord) -> Unit,
+    onDelete: (ScanRecord) -> Unit
 ) {
     if (records.isEmpty()) {
         EmptyState()
         return
     }
+
+    // At most one card shows its delete bar at a time. Opening another card, tapping
+    // any card or scrolling the list closes it again without deleting anything.
+    var openId by remember { mutableStateOf<Long?>(null) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) openId = null
+    }
+
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         items(records, key = { it.id }) { record ->
-            ScanCard(record = record, onClick = { onCommentClick(record) })
+            SwipeToRevealDelete(
+                isOpen = openId == record.id,
+                onOpened = { openId = record.id },
+                onClosed = { if (openId == record.id) openId = null },
+                onDelete = {
+                    openId = null
+                    onDelete(record)
+                },
+                modifier = Modifier.animateItem()
+            ) {
+                ScanCard(
+                    record = record,
+                    onClick = {
+                        if (openId != null) openId = null else onCommentClick(record)
+                    }
+                )
+            }
+        }
+    }
+}
+
+private enum class RevealState { Closed, DeleteAtStart, DeleteAtEnd }
+
+/**
+ * Swiping the card sideways uncovers a red bar with a delete button underneath it.
+ * The card stays parked there until the button is pressed or the bar is closed again,
+ * so a stray swipe never deletes anything on its own.
+ */
+@Composable
+private fun SwipeToRevealDelete(
+    isOpen: Boolean,
+    onOpened: () -> Unit,
+    onClosed: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val revealWidth = 88.dp
+    val revealPx = with(LocalDensity.current) { revealWidth.toPx() }
+    val state = remember { AnchoredDraggableState(initialValue = RevealState.Closed) }
+    SideEffect {
+        state.updateAnchors(
+            DraggableAnchors {
+                RevealState.Closed at 0f
+                RevealState.DeleteAtStart at revealPx
+                RevealState.DeleteAtEnd at -revealPx
+            }
+        )
+    }
+
+    LaunchedEffect(state.settledValue) {
+        if (state.settledValue == RevealState.Closed) onClosed() else onOpened()
+    }
+    LaunchedEffect(isOpen) {
+        if (!isOpen && state.settledValue != RevealState.Closed) {
+            state.animateTo(RevealState.Closed)
+        }
+    }
+
+    val offset = if (state.offset.isNaN()) 0f else state.offset
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics {
+                customActions = listOf(CustomAccessibilityAction("Delete") { onDelete(); true })
+            }
+    ) {
+        if (offset != 0f) {
+            Box(
+                contentAlignment = if (offset > 0f) Alignment.CenterStart else Alignment.CenterEnd,
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(CardDefaults.shape)
+                    .background(MaterialTheme.colorScheme.error)
+            ) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .width(revealWidth)
+                        .fillMaxHeight()
+                ) {
+                    Icon(
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = "Delete",
+                        tint = MaterialTheme.colorScheme.onError,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offset.roundToInt(), 0) }
+                .anchoredDraggable(state, Orientation.Horizontal)
+        ) {
+            content()
         }
     }
 }

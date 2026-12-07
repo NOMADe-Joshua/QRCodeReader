@@ -22,6 +22,10 @@ class ScanRepository(context: Context) {
         dbHelper.updateComment(id, comment)
     }
 
+    suspend fun delete(id: Long): Unit = withContext(Dispatchers.IO) {
+        dbHelper.delete(id)
+    }
+
     suspend fun deleteAll(): Unit = withContext(Dispatchers.IO) {
         dbHelper.deleteAll()
     }
