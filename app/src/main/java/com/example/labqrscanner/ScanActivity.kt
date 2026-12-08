@@ -1,6 +1,7 @@
 package com.example.labqrscanner
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.labqrscanner.data.ChemicalCode
 import com.example.labqrscanner.ui.theme.LabQRScannerTheme
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -57,21 +59,52 @@ import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Scanned content must be a plain alphanumeric ID, e.g. "GA9001YQV2243". */
-private val ALPHANUMERIC_ID_REGEX = Regex("^[A-Za-z0-9]+$")
 
 class ScanActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_SCANNED_TEXT = "scanned_text"
+
+        /**
+         * True to scan a place (location) code instead of a bottle. Place codes are
+         * stored as they are, so any content is accepted, not only alphanumeric IDs.
+         */
+        const val EXTRA_SCAN_PLACE = "scan_place"
+
+        /**
+         * A code already scanned for the other half of the pair (the bottle when a
+         * place is wanted, or the place when a bottle is wanted). Scanning it again
+         * is rejected, since it is almost always a mix-up.
+         */
+        const val EXTRA_REJECT_CODE = "reject_code"
+
+        /** Instruction shown at the bottom of the camera image. */
+        const val EXTRA_HINT = "hint"
+
+        fun intent(
+            context: Context,
+            scanPlace: Boolean = false,
+            rejectCode: String? = null,
+            hint: String? = null
+        ): Intent = Intent(context, ScanActivity::class.java)
+            .putExtra(EXTRA_SCAN_PLACE, scanPlace)
+            .putExtra(EXTRA_REJECT_CODE, rejectCode)
+            .putExtra(EXTRA_HINT, hint)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val scanPlace = intent.getBooleanExtra(EXTRA_SCAN_PLACE, false)
+        val rejectCode = intent.getStringExtra(EXTRA_REJECT_CODE)
+        val hint = intent.getStringExtra(EXTRA_HINT)
+            ?: if (scanPlace) "Scan the QR code of the place" else "Point the camera at a QR code"
         setContent {
             LabQRScannerTheme {
                 ScannerScreen(
+                    scanPlace = scanPlace,
+                    rejectCode = rejectCode,
+                    hint = hint,
                     onBarcodeScanned = { value ->
                         setResult(RESULT_OK, Intent().putExtra(EXTRA_SCANNED_TEXT, value))
                         finish()
@@ -85,6 +118,9 @@ class ScanActivity : ComponentActivity() {
 
 @Composable
 private fun ScannerScreen(
+    scanPlace: Boolean,
+    rejectCode: String?,
+    hint: String,
     onBarcodeScanned: (String) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -119,8 +155,18 @@ private fun ScannerScreen(
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (hasCameraPermission) {
                 CameraPreview(
+                    validate = { value ->
+                        when {
+                            value.isBlank() -> "Not readable"
+                            value == rejectCode ->
+                                if (scanPlace) "That is the bottle - scan the place code"
+                                else "That is the place - scan a bottle"
+                            !scanPlace && !ChemicalCode.isValid(value) -> "Not readable"
+                            else -> null
+                        }
+                    },
                     onBarcodeScanned = onBarcodeScanned,
-                    onInvalidBarcode = { errorMessage = "Not readable" }
+                    onInvalidBarcode = { message -> errorMessage = message }
                 )
                 // Viewfinder: a rounded frame the user aims at, so it is obvious
                 // where the code has to sit instead of just a raw camera image.
@@ -143,7 +189,8 @@ private fun ScannerScreen(
                         .padding(32.dp)
                 ) {
                     Text(
-                        text = "Point the camera at a QR code",
+                        text = hint,
+                        textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                     )
@@ -189,8 +236,10 @@ private fun ScannerScreen(
 @Suppress("UNCHECKED_CAST")
 @Composable
 private fun CameraPreview(
+    /** Returns null when the value is accepted, otherwise the message to show. */
+    validate: (String) -> String?,
     onBarcodeScanned: (String) -> Unit,
-    onInvalidBarcode: () -> Unit
+    onInvalidBarcode: (String) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -242,12 +291,13 @@ private fun CameraPreview(
                         .addOnSuccessListener { barcodes ->
                             val value = barcodes.firstOrNull()?.rawValue
                             if (value != null) {
-                                if (ALPHANUMERIC_ID_REGEX.matches(value)) {
+                                val error = validate(value)
+                                if (error == null) {
                                     if (hasScanned.compareAndSet(false, true)) {
                                         currentOnBarcodeScanned(value)
                                     }
                                 } else {
-                                    currentOnInvalidBarcode()
+                                    currentOnInvalidBarcode(error)
                                 }
                             }
                         }

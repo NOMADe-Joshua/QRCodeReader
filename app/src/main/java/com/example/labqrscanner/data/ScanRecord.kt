@@ -7,5 +7,9 @@ data class ScanRecord(
     val time: String,
     val uniqueId: String,
     val status: ScanStatus,
-    val comment: String = ""
+    val comment: String = "",
+    /** Raw content of the location QR code scanned after Opened/Moved; empty otherwise. */
+    val location: String = "",
+    /** Company-internal batch / lot number, typed in for codes that need one; empty otherwise. */
+    val batch: String = ""
 )

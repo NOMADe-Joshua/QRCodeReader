@@ -10,24 +10,30 @@ class ScanRepository(context: Context) {
 
     private val dbHelper = ScanDbHelper(context)
 
-    suspend fun addScan(uniqueId: String, status: ScanStatus, comment: String = ""): Unit = withContext(Dispatchers.IO) {
+    suspend fun addScan(
+        uniqueId: String,
+        status: ScanStatus,
+        comment: String = "",
+        location: String = "",
+        batch: String = ""
+    ): Unit = withContext(Dispatchers.IO) {
         val now = LocalDateTime.now()
         val dateIso = now.toLocalDate().format(ISO_DATE_FORMAT)
         val dateDisplay = now.toLocalDate().format(DISPLAY_DATE_FORMAT)
         val time = now.toLocalTime().format(TIME_FORMAT)
-        dbHelper.insert(dateIso, dateDisplay, time, uniqueId, status, comment)
+        dbHelper.insert(dateIso, dateDisplay, time, uniqueId, status, comment, location, batch)
     }
 
-    suspend fun updateComment(id: Long, comment: String): Unit = withContext(Dispatchers.IO) {
-        dbHelper.updateComment(id, comment)
+    suspend fun updateDetails(id: Long, comment: String, batch: String): Unit = withContext(Dispatchers.IO) {
+        dbHelper.updateDetails(id, comment, batch)
     }
 
     suspend fun delete(id: Long): Unit = withContext(Dispatchers.IO) {
         dbHelper.delete(id)
     }
 
-    suspend fun deleteAll(): Unit = withContext(Dispatchers.IO) {
-        dbHelper.deleteAll()
+    suspend fun deleteWithStatuses(statuses: Collection<ScanStatus>): Unit = withContext(Dispatchers.IO) {
+        dbHelper.deleteWithStatuses(statuses)
     }
 
     suspend fun getAll(): List<ScanRecord> = withContext(Dispatchers.IO) {

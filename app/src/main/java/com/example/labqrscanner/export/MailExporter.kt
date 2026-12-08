@@ -12,7 +12,7 @@ import java.time.format.DateTimeFormatter
 
 object MailExporter {
 
-    /** Excel on Windows only detects UTF-8 in a CSV when the file starts with a BOM. */
+    /** Excel (Windows and Mac) only detects UTF-8 in a CSV when the file starts with a BOM. */
     private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
     fun shareAsCsv(
@@ -25,9 +25,13 @@ object MailExporter {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
         val file = File(exportsDir, "qr_scans_${range.fileSuffix}_${statusFilter.fileSuffix}_$timestamp.csv")
 
+        val csv = CsvExporter.toCsv(records, inventory = statusFilter == StatusFilter.INVENTORY)
         FileOutputStream(file).use { stream ->
-            stream.write(UTF8_BOM)
-            stream.write(CsvExporter.toCsv(records).toByteArray(Charsets.UTF_8))
+            // The BOM is only needed for characters beyond ASCII (umlauts, µ, ...), and
+            // apps that do not expect it, such as Google Sheets on Android, show it as
+            // "ï»¿" in front of the first header. Plain ASCII reads the same either way.
+            if (csv.any { it.code > 0x7F }) stream.write(UTF8_BOM)
+            stream.write(csv.toByteArray(Charsets.UTF_8))
         }
 
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

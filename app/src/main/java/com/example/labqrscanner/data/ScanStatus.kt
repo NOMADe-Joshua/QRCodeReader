@@ -1,12 +1,15 @@
 package com.example.labqrscanner.data
 
 enum class ScanStatus(val label: String) {
-    OPENED("Opened"),
+    OPENED("Opened/Moved"),
     TRASH("Trash"),
-    USED("Used");
+    USED("Used"),
+
+    /** Set automatically in inventory mode; never offered in the daily status picker. */
+    INVENTORY("Inventory");
 
     companion object {
-        fun fromLabel(label: String): ScanStatus =
-            entries.firstOrNull { it.label == label } ?: OPENED
+        /** The statuses the daily mode works with. */
+        val daily: List<ScanStatus> = listOf(OPENED, TRASH, USED)
     }
 }

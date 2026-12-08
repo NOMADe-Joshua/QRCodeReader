@@ -4,9 +4,11 @@ package com.example.labqrscanner
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -25,6 +27,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,9 +52,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
@@ -57,12 +72,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,6 +93,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,9 +111,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.labqrscanner.data.ChemicalCode
 import com.example.labqrscanner.data.ScanRecord
 import com.example.labqrscanner.data.ScanRepository
 import com.example.labqrscanner.data.ScanStatus
@@ -102,10 +123,14 @@ import com.example.labqrscanner.export.ExportRange
 import com.example.labqrscanner.export.MailExporter
 import com.example.labqrscanner.export.StatusFilter
 import com.example.labqrscanner.ui.theme.IdTextStyle
+import com.example.labqrscanner.ui.theme.KitBlue
+import com.example.labqrscanner.ui.theme.KitBlueDark
 import com.example.labqrscanner.ui.theme.KitGreen
 import com.example.labqrscanner.ui.theme.KitGreenDark
 import com.example.labqrscanner.ui.theme.LabQRScannerTheme
 import kotlinx.coroutines.launch
+import java.io.Serializable
+import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,59 +139,193 @@ class MainActivity : ComponentActivity() {
         val repository = ScanRepository(applicationContext)
         setContent {
             LabQRScannerTheme {
-                InventoryScreen(repository = repository)
+                MainScreen(repository = repository)
             }
         }
     }
 }
 
+private enum class AppMode { DAILY, INVENTORY }
+
 @Composable
-fun InventoryScreen(repository: ScanRepository) {
+fun MainScreen(repository: ScanRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    var records by remember { mutableStateOf<List<ScanRecord>>(emptyList()) }
-    var pendingScan by remember { mutableStateOf<String?>(null) }
+    // The app always starts in daily mode; inventory is entered on purpose from the top bar.
+    var mode by rememberSaveable { mutableStateOf(AppMode.DAILY) }
+    val inventory = mode == AppMode.INVENTORY
+    val modeStatuses = if (inventory) listOf(ScanStatus.INVENTORY) else ScanStatus.daily
+
+    var allRecords by remember { mutableStateOf<List<ScanRecord>>(emptyList()) }
+    val records = remember(allRecords, mode) { allRecords.filter { it.status in modeStatuses } }
+
     var showExportDialog by remember { mutableStateOf(false) }
     var showDeleteHistoryDialog by remember { mutableStateOf(false) }
     var editingComment by remember { mutableStateOf<ScanRecord?>(null) }
 
+    // Daily mode: the scanned bottle waiting for a status, and the bottle whose new
+    // location is being scanned after it was marked Opened/Moved. Saveable, because
+    // the activity may be recreated while the camera is open.
+    var pendingScan by rememberSaveable { mutableStateOf<String?>(null) }
+    var locationScanFor by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Inventory mode: the place kept for all following bottles, the bottle waiting for
+    // its place, and a complete bottle/place pair waiting for confirmation (and for its
+    // batch number, where the code needs one). A record is only ever written with both
+    // halves present, and with a batch number whenever ChemicalCode asks for one.
+    var pinnedPlace by rememberSaveable { mutableStateOf<String?>(null) }
+    var bottleAwaitingPlace by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingInventory by rememberSaveable { mutableStateOf<PendingInventory?>(null) }
+
     suspend fun refresh() {
-        records = repository.getAll()
+        allRecords = repository.getAll()
     }
 
     LaunchedEffect(Unit) { refresh() }
 
-    val scanLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val scannedText = result.data?.getStringExtra(ScanActivity.EXTRA_SCANNED_TEXT)
-        if (result.resultCode == android.app.Activity.RESULT_OK && scannedText != null) {
-            pendingScan = scannedText
+    fun notify(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
         }
     }
 
-    // The bar keeps the saturated KIT green in both themes. Using colorScheme.primary
-    // would turn it into a pale mint block in dark mode, far too bright next to the
-    // near-black list behind it.
-    val topBarColor = if (isSystemInDarkTheme()) KitGreenDark else KitGreen
+    fun saveInventory(bottle: String, place: String, batch: String = "") {
+        scope.launch {
+            repository.addScan(bottle, ScanStatus.INVENTORY, location = place, batch = batch)
+            refresh()
+        }
+        notify("Saved $bottle")
+    }
+
+    /* -------------------------------------------------------- daily scans -- */
+
+    val scanLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        scannedText(result)?.let { pendingScan = it }
+    }
+
+    val locationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val bottleId = locationScanFor ?: return@rememberLauncherForActivityResult
+        locationScanFor = null
+        val location = scannedText(result)
+        if (location != null) {
+            scope.launch {
+                repository.addScan(bottleId, ScanStatus.OPENED, location = location)
+                refresh()
+            }
+        } else {
+            // Location scan cancelled: nothing is saved, the status choice comes back.
+            pendingScan = bottleId
+        }
+    }
+
+
+    /* ---------------------------------------------------- inventory scans -- */
+
+    val placeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        scannedText(result)?.let { pinnedPlace = it }
+    }
+
+    val placeForBottleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val bottle = bottleAwaitingPlace ?: return@rememberLauncherForActivityResult
+        bottleAwaitingPlace = null
+        val place = scannedText(result)
+        if (place != null) {
+            pendingInventory = PendingInventory(bottle, place, placeIsKept = false)
+        } else {
+            notify("Not saved: every inventory scan needs a place")
+        }
+    }
+
+    val chemicalLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val bottle = scannedText(result) ?: return@rememberLauncherForActivityResult
+        val place = pinnedPlace
+        if (place != null) {
+            if (ChemicalCode.needsBatch(bottle)) {
+                pendingInventory = PendingInventory(bottle, place, placeIsKept = true)
+            } else {
+                saveInventory(bottle, place)
+            }
+        } else {
+            bottleAwaitingPlace = bottle
+            placeForBottleLauncher.launch(
+                ScanActivity.intent(
+                    context,
+                    scanPlace = true,
+                    rejectCode = bottle,
+                    hint = "Now scan the QR code of the place"
+                )
+            )
+        }
+    }
+
+    BackHandler(enabled = inventory) { mode = AppMode.DAILY }
+
+    // The bar keeps saturated colours in both themes. Using colorScheme.primary would
+    // turn it into a pale mint block in dark mode, far too bright next to the
+    // near-black list behind it. Inventory gets KIT blue so the mode is unmistakable.
+    val dark = isSystemInDarkTheme()
+    val topBarColor = when {
+        inventory -> if (dark) KitBlueDark else KitBlue
+        else -> if (dark) KitGreenDark else KitGreen
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Lab QR Scanner") },
+                title = { Text(if (inventory) "Inventory mode" else "Lab QR Scanner") },
+                navigationIcon = {
+                    if (inventory) {
+                        IconButton(onClick = { mode = AppMode.DAILY }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to daily mode"
+                            )
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = topBarColor,
                     titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White,
                     actionIconContentColor = Color.White
                 ),
                 actions = {
+                    if (!inventory) {
+                        OutlinedButton(
+                            onClick = { mode = AppMode.INVENTORY },
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Inventory2,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text("Inventory", modifier = Modifier.padding(start = 6.dp))
+                        }
+                    }
                     IconButton(onClick = { showExportDialog = true }) {
                         Icon(Icons.Filled.Share, contentDescription = "Send scans by mail")
                     }
                 }
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             BottomAppBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 TextButton(
@@ -178,16 +337,33 @@ fun InventoryScreen(repository: ScanRepository) {
                     modifier = Modifier.padding(start = 8.dp)
                 ) {
                     Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
-                    Text("Delete history", modifier = Modifier.padding(start = 8.dp))
+                    Text(
+                        if (inventory) "Delete inventory" else "Delete history",
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
                 }
             }
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                text = { Text("Scan") },
+                text = { Text(if (inventory) "Scan chemical" else "Scan") },
                 icon = { Icon(Icons.Outlined.QrCodeScanner, contentDescription = null) },
                 onClick = {
-                    scanLauncher.launch(android.content.Intent(context, ScanActivity::class.java))
+                    if (inventory) {
+                        chemicalLauncher.launch(
+                            ScanActivity.intent(
+                                context,
+                                rejectCode = pinnedPlace,
+                                hint = if (pinnedPlace != null) {
+                                    "Scan a bottle - it is saved with the current place"
+                                } else {
+                                    "Scan a bottle - the place comes next"
+                                }
+                            )
+                        )
+                    } else {
+                        scanLauncher.launch(ScanActivity.intent(context))
+                    }
                 }
             )
         }
@@ -197,11 +373,30 @@ fun InventoryScreen(repository: ScanRepository) {
                 .padding(padding)
                 .fillMaxSize()
         ) {
-            if (records.isNotEmpty()) {
+            if (inventory) {
+                val today = LocalDate.now().format(ScanRepository.ISO_DATE_FORMAT)
+                PlaceCard(
+                    place = pinnedPlace,
+                    scannedHereToday = pinnedPlace?.let { place ->
+                        records.count { it.location == place && it.dateIso == today }
+                    } ?: 0,
+                    onScanPlace = {
+                        placeLauncher.launch(ScanActivity.intent(context, scanPlace = true))
+                    },
+                    onRemovePlace = { pinnedPlace = null }
+                )
+            } else if (records.isNotEmpty()) {
                 SummaryBar(records)
             }
             ScanList(
                 records = records,
+                groupByPlace = inventory,
+                emptyTitle = if (inventory) "No inventory scans yet" else "No scans yet",
+                emptyText = if (inventory) {
+                    "Scan a place, then every bottle stored there. Or scan a bottle and its place right after."
+                } else {
+                    "Tap Scan to read a bottle's QR code and add it to the inventory."
+                },
                 onCommentClick = { record -> editingComment = record },
                 onDelete = { record ->
                     scope.launch {
@@ -218,11 +413,41 @@ fun InventoryScreen(repository: ScanRepository) {
             scannedText = scannedText,
             onDismiss = { pendingScan = null },
             onStatusChosen = { status ->
-                scope.launch {
-                    repository.addScan(scannedText, status)
-                    refresh()
-                }
                 pendingScan = null
+                if (status == ScanStatus.OPENED) {
+                    // Opened/Moved needs the location the bottle went to; the record is
+                    // saved only once that code has been scanned.
+                    locationScanFor = scannedText
+                    locationLauncher.launch(
+                        ScanActivity.intent(
+                            context,
+                            scanPlace = true,
+                            rejectCode = scannedText,
+                            hint = "Now scan the QR code of the new location"
+                        )
+                    )
+                } else {
+                    scope.launch {
+                        repository.addScan(scannedText, status)
+                        refresh()
+                    }
+                }
+            }
+        )
+    }
+
+    pendingInventory?.let { pending ->
+        ConfirmInventoryDialog(
+            pending = pending,
+            needsBatch = ChemicalCode.needsBatch(pending.bottle),
+            onSave = { keepPlace, batch ->
+                pendingInventory = null
+                if (keepPlace) pinnedPlace = pending.place
+                saveInventory(pending.bottle, pending.place, batch)
+            },
+            onDiscard = {
+                pendingInventory = null
+                notify("Discarded, nothing saved")
             }
         )
     }
@@ -230,6 +455,7 @@ fun InventoryScreen(repository: ScanRepository) {
     if (showExportDialog) {
         ExportDialog(
             records = records,
+            inventory = inventory,
             onDismiss = { showExportDialog = false },
             onExport = { range, statusFilter, selected ->
                 showExportDialog = false
@@ -242,16 +468,24 @@ fun InventoryScreen(repository: ScanRepository) {
         AlertDialog(
             onDismissRequest = { showDeleteHistoryDialog = false },
             icon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
-            title = { Text("Delete history?") },
+            title = { Text(if (inventory) "Delete inventory?" else "Delete history?") },
             text = {
-                Text("This will permanently delete all ${records.size} scan record(s). This cannot be undone.")
+                Text(
+                    if (inventory) {
+                        "This will permanently delete all ${records.size} inventory record(s). " +
+                            "Daily scans are kept. This cannot be undone."
+                    } else {
+                        "This will permanently delete all ${records.size} daily scan record(s). " +
+                            "Inventory scans are kept. This cannot be undone."
+                    }
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showDeleteHistoryDialog = false
                         scope.launch {
-                            repository.deleteAll()
+                            repository.deleteWithStatuses(modeStatuses)
                             refresh()
                         }
                     },
@@ -268,16 +502,181 @@ fun InventoryScreen(repository: ScanRepository) {
     }
 
     editingComment?.let { record ->
-        CommentEditDialog(
+        RecordEditDialog(
             record = record,
             onDismiss = { editingComment = null },
-            onSave = { comment ->
+            onSave = { comment, batch ->
                 scope.launch {
-                    repository.updateComment(record.id, comment)
+                    repository.updateDetails(record.id, comment, batch)
                     refresh()
                 }
                 editingComment = null
             }
+        )
+    }
+}
+
+/** The scanned code, or null when the scanner was closed without a result. */
+private fun scannedText(result: ActivityResult): String? =
+    result.data?.getStringExtra(ScanActivity.EXTRA_SCANNED_TEXT)
+        ?.takeIf { result.resultCode == android.app.Activity.RESULT_OK }
+
+/* -------------------------------------------------------------- inventory -- */
+
+/**
+ * The place every following inventory scan is saved with. Without one, each bottle
+ * scan asks for its place right after, so a record never has only one half.
+ */
+@Composable
+private fun PlaceCard(
+    place: String?,
+    scannedHereToday: Int,
+    onScanPlace: () -> Unit,
+    onRemovePlace: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Place, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "CURRENT PLACE",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .weight(1f)
+                )
+                // Keeps the row the same height whether or not the remove button shows.
+                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    if (place != null) {
+                        IconButton(onClick = onRemovePlace) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Remove place")
+                        }
+                    }
+                }
+            }
+
+            if (place != null) {
+                Text(text = place, style = IdTextStyle, modifier = Modifier.padding(end = 8.dp))
+                Text(
+                    text = "$scannedHereToday bottle(s) scanned here today",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                OutlinedButton(onClick = onScanPlace, modifier = Modifier.padding(top = 10.dp)) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Scan another place", modifier = Modifier.padding(start = 8.dp))
+                }
+            } else {
+                Text(
+                    text = "No place set. Scan the place to keep it for all following bottles, " +
+                        "or tap Scan chemical and scan the place right after each bottle.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+                Button(onClick = onScanPlace, modifier = Modifier.padding(top = 10.dp)) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Scan place", modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+        }
+    }
+}
+
+/** A scanned bottle/place pair that still needs confirming or a batch number. */
+private data class PendingInventory(
+    val bottle: String,
+    val place: String,
+    /** True when the place came from the kept place, so there is nothing to keep. */
+    val placeIsKept: Boolean
+) : Serializable
+
+@Composable
+private fun ConfirmInventoryDialog(
+    pending: PendingInventory,
+    needsBatch: Boolean,
+    onSave: (keepPlace: Boolean, batch: String) -> Unit,
+    onDiscard: () -> Unit
+) {
+    var batch by rememberSaveable(pending) { mutableStateOf("") }
+    val canSave = !needsBatch || batch.isNotBlank()
+
+    AlertDialog(
+        // Both codes have been scanned; closing by accident must not throw them away.
+        onDismissRequest = {},
+        title = { Text("Save inventory scan") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                SectionLabel("Bottle")
+                CodeBox(pending.bottle)
+                SectionLabel("Place", topPadding = 14.dp)
+                CodeBox(pending.place)
+                if (needsBatch) {
+                    SectionLabel("Batch / lot number", topPadding = 14.dp)
+                    OutlinedTextField(
+                        value = batch,
+                        onValueChange = { batch = it },
+                        label = { Text("Internal batch / lot number") },
+                        supportingText = { Text("Required for this type of code") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Done
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (pending.placeIsKept) {
+                    Button(
+                        onClick = { onSave(false, batch.trim()) },
+                        enabled = canSave,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 20.dp)
+                    ) { Text("Save") }
+                } else {
+                    Button(
+                        onClick = { onSave(true, batch.trim()) },
+                        enabled = canSave,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 20.dp)
+                    ) { Text("Save and keep this place") }
+                    OutlinedButton(
+                        onClick = { onSave(false, batch.trim()) },
+                        enabled = canSave,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                    ) { Text("Save this bottle only") }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDiscard) { Text("Discard") }
+        }
+    )
+}
+
+@Composable
+private fun CodeBox(code: String) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = code,
+            style = IdTextStyle,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         )
     }
 }
@@ -289,6 +688,7 @@ private val ScanStatus.icon: ImageVector
         ScanStatus.OPENED -> Icons.Outlined.LockOpen
         ScanStatus.TRASH -> Icons.Outlined.DeleteOutline
         ScanStatus.USED -> Icons.Outlined.CheckCircle
+        ScanStatus.INVENTORY -> Icons.Outlined.Inventory2
     }
 
 @Composable
@@ -296,6 +696,7 @@ private fun ScanStatus.containerColor(): Color = when (this) {
     ScanStatus.OPENED -> MaterialTheme.colorScheme.secondaryContainer
     ScanStatus.TRASH -> MaterialTheme.colorScheme.errorContainer
     ScanStatus.USED -> MaterialTheme.colorScheme.tertiaryContainer
+    ScanStatus.INVENTORY -> MaterialTheme.colorScheme.primaryContainer
 }
 
 @Composable
@@ -303,6 +704,7 @@ private fun ScanStatus.contentColor(): Color = when (this) {
     ScanStatus.OPENED -> MaterialTheme.colorScheme.onSecondaryContainer
     ScanStatus.TRASH -> MaterialTheme.colorScheme.onErrorContainer
     ScanStatus.USED -> MaterialTheme.colorScheme.onTertiaryContainer
+    ScanStatus.INVENTORY -> MaterialTheme.colorScheme.onPrimaryContainer
 }
 
 @Composable
@@ -339,7 +741,7 @@ private fun SummaryBar(records: List<ScanRecord>) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        ScanStatus.entries.forEach { status ->
+        ScanStatus.daily.forEach { status ->
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = status.containerColor(),
@@ -362,11 +764,14 @@ private fun SummaryBar(records: List<ScanRecord>) {
 @Composable
 private fun ScanList(
     records: List<ScanRecord>,
+    groupByPlace: Boolean,
+    emptyTitle: String,
+    emptyText: String,
     onCommentClick: (ScanRecord) -> Unit,
     onDelete: (ScanRecord) -> Unit
 ) {
     if (records.isEmpty()) {
-        EmptyState()
+        EmptyState(title = emptyTitle, text = emptyText)
         return
     }
 
@@ -384,7 +789,8 @@ private fun ScanList(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        items(records, key = { it.id }) { record ->
+        @Composable
+        fun RecordItem(record: ScanRecord, accent: Color?, modifier: Modifier) {
             SwipeToRevealDelete(
                 isOpen = openId == record.id,
                 onOpened = { openId = record.id },
@@ -393,16 +799,126 @@ private fun ScanList(
                     openId = null
                     onDelete(record)
                 },
-                modifier = Modifier.animateItem()
+                modifier = modifier
             ) {
                 ScanCard(
                     record = record,
+                    accent = accent,
+                    showLocation = !groupByPlace,
                     onClick = {
                         if (openId != null) openId = null else onCommentClick(record)
                     }
                 )
             }
         }
+
+        if (groupByPlace) {
+            val groups = placeGroups(records)
+            groups.forEachIndexed { index, group ->
+                // Numbered from the oldest place, so a place keeps its number as new
+                // places are scanned above it.
+                val number = groups.size - index
+                val accent = PlaceGroupColors[(number - 1) % PlaceGroupColors.size]
+                item(key = "place-${group.first().id}") {
+                    PlaceGroupHeader(
+                        number = number,
+                        place = group.first().location,
+                        count = group.size,
+                        accent = accent,
+                        modifier = Modifier
+                            .animateItem()
+                            .padding(top = if (index == 0) 0.dp else 14.dp)
+                    )
+                }
+                items(group, key = { it.id }) { record ->
+                    RecordItem(record, accent, Modifier.animateItem())
+                }
+            }
+        } else {
+            items(records, key = { it.id }) { record ->
+                RecordItem(record, null, Modifier.animateItem())
+            }
+        }
+    }
+}
+
+/**
+ * Okabe-Ito colours, chosen to stay distinguishable with the common forms of colour
+ * vision deficiency; they also differ in lightness. Neighbouring places never share
+ * a colour, and the numbered header carries the grouping for anyone who cannot rely
+ * on colour at all.
+ */
+private val PlaceGroupColors = listOf(
+    Color(0xFF0072B2), // blue
+    Color(0xFFE69F00), // orange
+    Color(0xFFCC79A7)  // reddish purple
+)
+
+/** Splits the (newest first) records into runs of consecutive scans at the same place. */
+private fun placeGroups(records: List<ScanRecord>): List<List<ScanRecord>> {
+    val groups = mutableListOf<MutableList<ScanRecord>>()
+    records.forEach { record ->
+        val current = groups.lastOrNull()
+        if (current != null && current.first().location == record.location) {
+            current.add(record)
+        } else {
+            groups.add(mutableListOf(record))
+        }
+    }
+    return groups
+}
+
+@Composable
+private fun PlaceGroupHeader(
+    number: Int,
+    place: String,
+    count: Int,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(accent.copy(alpha = 0.16f))
+            .padding(end = 12.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .background(accent)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = number.toString(),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (accent.luminance() > 0.4f) Color.Black else Color.White
+            )
+        }
+        Icon(
+            Icons.Outlined.Place,
+            contentDescription = null,
+            modifier = Modifier
+                .padding(start = 10.dp)
+                .size(16.dp)
+        )
+        Text(
+            text = place.ifBlank { "No place" },
+            style = IdTextStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(start = 6.dp)
+                .weight(1f)
+        )
+        Text(
+            text = "$count bottle(s)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp)
+        )
     }
 }
 
@@ -491,68 +1007,128 @@ private fun SwipeToRevealDelete(
  * of a narrow table column each - is what keeps their line breaks readable.
  */
 @Composable
-private fun ScanCard(record: ScanRecord, onClick: () -> Unit) {
+private fun ScanCard(
+    record: ScanRecord,
+    onClick: () -> Unit,
+    /** Colour of the place group the card belongs to, drawn as a bar on its left edge. */
+    accent: Color? = null,
+    showLocation: Boolean = true
+) {
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Text(
-                    text = record.uniqueId,
-                    style = IdTextStyle,
+        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+            if (accent != null) {
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 10.dp)
+                        .width(6.dp)
+                        .fillMaxHeight()
+                        .background(accent)
                 )
-                StatusChip(record.status)
             }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 6.dp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                Icon(
-                    Icons.Outlined.Schedule,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = record.dateDisplay + "  ·  " + record.time,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
-            }
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        text = record.uniqueId,
+                        style = IdTextStyle,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    )
+                    StatusChip(record.status)
+                }
 
-            if (record.comment.isNotBlank()) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 10.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
-                Text(
-                    text = record.comment,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            } else {
-                Text(
-                    text = "Tap to add a comment",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = record.dateDisplay + "  ·  " + record.time,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+
+                if (showLocation && record.location.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Place,
+                            contentDescription = "Location",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 1.dp).size(14.dp)
+                        )
+                        Text(
+                            text = record.location,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+                }
+
+                if (record.status == ScanStatus.INVENTORY && record.batch.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Tag,
+                            contentDescription = "Batch",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 1.dp).size(14.dp)
+                        )
+                        Text(
+                            text = "Batch " + record.batch,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+                }
+
+                if (record.comment.isNotBlank()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    Text(
+                        text = record.comment,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                } else {
+                    Text(
+                        text = if (record.status == ScanStatus.INVENTORY) "Tap to add a comment or edit the batch" else "Tap to add a comment",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun EmptyState() {
+private fun EmptyState(title: String, text: String) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -572,12 +1148,12 @@ private fun EmptyState() {
                 )
             }
             Text(
-                text = "No scans yet",
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(top = 20.dp)
             )
             Text(
-                text = "Tap Scan to read a bottle's QR code and add it to the inventory.",
+                text = text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -617,7 +1193,7 @@ private fun StatusPickerDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
                 )
-                ScanStatus.entries.forEach { status ->
+                ScanStatus.daily.forEach { status ->
                     Button(
                         onClick = { onStatusChosen(status) },
                         shape = MaterialTheme.shapes.medium,
@@ -645,22 +1221,28 @@ private fun StatusPickerDialog(
 @Composable
 private fun ExportDialog(
     records: List<ScanRecord>,
+    inventory: Boolean,
     onDismiss: () -> Unit,
     onExport: (ExportRange, StatusFilter, List<ScanRecord>) -> Unit
 ) {
     var range by remember { mutableStateOf(ExportRange.TODAY) }
     var split by remember { mutableStateOf(false) }
-    var statusFilter by remember { mutableStateOf(StatusFilter.ALL) }
+    var statusFilter by remember { mutableStateOf(StatusFilter.splitChoices.first()) }
 
     val inRange = remember(records, range) { range.filter(records) }
-    // Without a split the export always covers every status.
-    val effectiveFilter = if (split) statusFilter else StatusFilter.ALL
+    // Inventory has a single status, so there is nothing to split. Without a split
+    // the daily export covers every daily status.
+    val effectiveFilter = when {
+        inventory -> StatusFilter.INVENTORY
+        split -> statusFilter
+        else -> StatusFilter.ALL
+    }
     val selected = remember(inRange, effectiveFilter) { effectiveFilter.filter(inRange) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Filled.Share, contentDescription = null) },
-        title = { Text("Send scans by mail") },
+        title = { Text(if (inventory) "Send inventory by mail" else "Send scans by mail") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 SectionLabel("Time range")
@@ -675,31 +1257,33 @@ private fun ExportDialog(
                     }
                 }
 
-                SectionLabel("Split the data?", topPadding = 20.dp)
-                OptionRow(
-                    selected = !split,
-                    title = "Do not split",
-                    subtitle = "Send every record in the time range",
-                    count = inRange.size,
-                    onClick = { split = false }
-                )
-                OptionRow(
-                    selected = split,
-                    title = "Split by status",
-                    subtitle = "Pick which records are sent",
-                    onClick = { split = true }
-                )
+                if (!inventory) {
+                    SectionLabel("Split the data?", topPadding = 20.dp)
+                    OptionRow(
+                        selected = !split,
+                        title = "Do not split",
+                        subtitle = "Send every record in the time range",
+                        count = inRange.size,
+                        onClick = { split = false }
+                    )
+                    OptionRow(
+                        selected = split,
+                        title = "Split by status",
+                        subtitle = "Pick which records are sent",
+                        onClick = { split = true }
+                    )
 
-                AnimatedVisibility(visible = split) {
-                    Column(modifier = Modifier.padding(start = 16.dp, top = 6.dp)) {
-                        StatusFilter.entries.forEach { entry ->
-                            OptionRow(
-                                selected = statusFilter == entry,
-                                title = entry.label,
-                                subtitle = entry.description,
-                                count = entry.filter(inRange).size,
-                                onClick = { statusFilter = entry }
-                            )
+                    AnimatedVisibility(visible = split) {
+                        Column(modifier = Modifier.padding(start = 16.dp, top = 6.dp)) {
+                            StatusFilter.splitChoices.forEach { entry ->
+                                OptionRow(
+                                    selected = statusFilter == entry,
+                                    title = entry.label,
+                                    subtitle = entry.description,
+                                    count = entry.filter(inRange).size,
+                                    onClick = { statusFilter = entry }
+                                )
+                            }
                         }
                     }
                 }
@@ -814,19 +1398,86 @@ private fun OptionRow(
     }
 }
 
+/** Comment presets, in labelled groups so the 14 buttons stay easy to scan. */
+private val COMMENT_PRESET_GROUPS: List<Pair<String, List<String>>> = listOf(
+    "PbX₂" to listOf("PbI2", "PbBr2", "PbCl2"),
+    "CsX" to listOf("CsI", "CsBr", "CsCl"),
+    "FAX" to listOf("FAI", "FABr", "FACl"),
+    "Solvents" to listOf("DMF", "DMSO", "ETOH", "IPA", "ACE")
+)
+
+/** Adds [word] to the end of the comment, comma-separated, with the cursor after it. */
+private fun appendPreset(current: TextFieldValue, word: String): TextFieldValue {
+    val existing = current.text.trimEnd()
+    val separator = when {
+        existing.isEmpty() -> ""
+        existing.endsWith(",") -> " "
+        else -> ", "
+    }
+    val updated = existing + separator + word
+    return TextFieldValue(updated, TextRange(updated.length))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CommentEditDialog(
+private fun CommentPresets(onPick: (String) -> Unit) {
+    Column(modifier = Modifier.padding(top = 14.dp)) {
+        Text(
+            text = "Tap to add to the comment",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        COMMENT_PRESET_GROUPS.forEach { (group, words) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
+                Text(
+                    text = group,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.width(62.dp)
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    words.forEach { word ->
+                        SuggestionChip(
+                            onClick = { onPick(word) },
+                            label = { Text(word) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordEditDialog(
     record: ScanRecord,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit
+    onSave: (comment: String, batch: String) -> Unit
 ) {
-    var text by remember(record.id) { mutableStateOf(record.comment) }
+    // TextFieldValue rather than String, so a preset can put the cursor after itself.
+    var text by remember(record.id) {
+        mutableStateOf(TextFieldValue(record.comment, TextRange(record.comment.length)))
+    }
+    var batch by remember(record.id) { mutableStateOf(record.batch) }
+    // The batch number belongs to inventory scans; where the code requires one it
+    // can be corrected here but not removed.
+    val showBatch = record.status == ScanStatus.INVENTORY &&
+        (ChemicalCode.needsBatch(record.uniqueId) || record.batch.isNotBlank())
+    val batchRequired = record.status == ScanStatus.INVENTORY && ChemicalCode.needsBatch(record.uniqueId)
+    val canSave = !batchRequired || batch.isNotBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Comment") },
+        title = { Text(if (showBatch) "Edit details" else "Comment") },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -836,6 +1487,27 @@ private fun CommentEditDialog(
                         text = record.uniqueId,
                         style = IdTextStyle,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+                if (showBatch) {
+                    OutlinedTextField(
+                        value = batch,
+                        onValueChange = { batch = it },
+                        label = { Text("Internal batch / lot number") },
+                        supportingText = if (batchRequired) {
+                            { Text("Required for this type of code") }
+                        } else {
+                            null
+                        },
+                        isError = batchRequired && batch.isBlank(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Next
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
                     )
                 }
                 OutlinedTextField(
@@ -850,10 +1522,14 @@ private fun CommentEditDialog(
                         .fillMaxWidth()
                         .padding(top = 12.dp)
                 )
+                CommentPresets(onPick = { word -> text = appendPreset(text, word) })
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(text) }) { Text("Save") }
+            Button(
+                onClick = { onSave(text.text, batch.trim()) },
+                enabled = canSave
+            ) { Text("Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

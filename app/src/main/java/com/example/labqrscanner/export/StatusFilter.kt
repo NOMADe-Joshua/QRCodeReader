@@ -4,8 +4,9 @@ import com.example.labqrscanner.data.ScanRecord
 import com.example.labqrscanner.data.ScanStatus
 
 /**
- * Narrows an export to a subset of statuses. [ALL] is what you get when the
- * export is not split at all; the other entries are the split choices.
+ * Narrows an export to a subset of statuses. [ALL] is the daily export when it is
+ * not split; [splitChoices] are the options offered once the user does split, so
+ * "all" is not offered a second time there. [INVENTORY] is the inventory export.
  */
 enum class StatusFilter(
     val label: String,
@@ -15,12 +16,12 @@ enum class StatusFilter(
 ) {
     ALL(
         label = "All records",
-        description = "Opened, Trash and Used",
+        description = "Opened/Moved, Trash and Used",
         fileSuffix = "all",
-        statuses = ScanStatus.entries.toSet()
+        statuses = ScanStatus.daily.toSet()
     ),
     OPENED_AND_TRASH(
-        label = "Opened & Trash only",
+        label = "Opened/Moved & Trash only",
         description = "Everything except used-up bottles",
         fileSuffix = "opened-trash",
         statuses = setOf(ScanStatus.OPENED, ScanStatus.TRASH)
@@ -30,8 +31,18 @@ enum class StatusFilter(
         description = "Only bottles marked as used",
         fileSuffix = "used",
         statuses = setOf(ScanStatus.USED)
+    ),
+    INVENTORY(
+        label = "Inventory",
+        description = "Inventory scans",
+        fileSuffix = "inventory",
+        statuses = setOf(ScanStatus.INVENTORY)
     );
 
     fun filter(records: List<ScanRecord>): List<ScanRecord> =
-        if (this == ALL) records else records.filter { it.status in statuses }
+        records.filter { it.status in statuses }
+
+    companion object {
+        val splitChoices: List<StatusFilter> = listOf(OPENED_AND_TRASH, USED)
+    }
 }
