@@ -189,8 +189,35 @@ fun MainScreen(repository: ScanRepository) {
             } else {
                 UpdateState.UpToDate(installed, latest)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            UpdateState.Failed(installed)
+            android.util.Log.w("UpdateCheck", "Update check failed", e)
+            UpdateState.Failed(installed, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    // Silent check once per app start. It only speaks up when a newer release exists,
+    // and then at most once a day, so "Not now" is not answered on every start.
+    // Offline or GitHub unreachable: nothing is shown; the button still reports errors.
+    var startupCheckDone by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (startupCheckDone) return@LaunchedEffect
+        startupCheckDone = true
+        val prefs = context.getSharedPreferences("update_check", android.content.Context.MODE_PRIVATE)
+        val today = LocalDate.now().toString()
+        if (prefs.getString("last_prompt_day", null) == today) return@LaunchedEffect
+        val installed = UpdateChecker.installedVersion(context)
+        try {
+            val latest = UpdateChecker.fetchLatest()
+            if (UpdateChecker.isNewer(latest.version, installed) && updateCheck == null) {
+                updateCheck = UpdateState.Available(installed, latest)
+                prefs.edit().putString("last_prompt_day", today).apply()
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.i("UpdateCheck", "Startup update check failed", e)
         }
     }
 
@@ -558,7 +585,7 @@ private sealed interface UpdateState {
     data object Checking : UpdateState
     data class UpToDate(val installed: String, val latest: LatestRelease) : UpdateState
     data class Available(val installed: String, val latest: LatestRelease) : UpdateState
-    data class Failed(val installed: String) : UpdateState
+    data class Failed(val installed: String, val reason: String) : UpdateState
 }
 
 @Composable
@@ -603,7 +630,7 @@ private fun UpdateDialog(state: UpdateState, onDismiss: () -> Unit) {
                     )
                     is UpdateState.Failed -> Text(
                         "Please check the internet connection and try again " +
-                            "(installed: ${state.installed})."
+                            "(installed: ${state.installed}).\n\nDetails: ${state.reason}"
                     )
                 }
                 if (state != UpdateState.Checking) {
