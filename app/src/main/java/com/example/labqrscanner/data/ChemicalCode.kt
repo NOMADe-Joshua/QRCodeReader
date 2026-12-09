@@ -23,9 +23,17 @@ object ChemicalCode {
     /**
      * Whether a company-internal batch / lot number has to be typed in during
      * inventory, because the code itself does not identify the batch: every integer
-     * code, and alphanumeric codes ending in 1900 (e.g. GA9…1900). Only the last four
-     * characters are checked, since the length of the rest is not fixed.
+     * code, and alphanumeric codes that start with GA and whose last four characters
+     * are digits forming a number below 1900 (e.g. GA99381849). The length of the
+     * part in between is not fixed.
      */
     fun needsBatch(code: String): Boolean =
-        isInteger(code) || (isAlphanumeric(code) && code.endsWith("1900"))
+        isInteger(code) || (isAlphanumeric(code) && isGaBelow1900(code))
+
+    private val GA_TAIL = Regex("^[Gg][Aa][A-Za-z0-9]*([0-9]{4})$")
+
+    private fun isGaBelow1900(code: String): Boolean {
+        val tail = GA_TAIL.find(code)?.groupValues?.get(1) ?: return false
+        return tail.toInt() < 1900
+    }
 }

@@ -23,8 +23,8 @@ class ChemicalCodeTest {
     }
 
     @Test
-    fun alphanumericCodesEndingIn1900NeedBatch() {
-        listOf("GA9ABCD1900", "GA9001YQV1900", "ga9xyz11900", "X1900").forEach {
+    fun gaCodesEndingBelow1900NeedBatch() {
+        listOf("GA99381849", "GA9ABCD1899", "ga9xyz10000", "GA0001", "GA12340042").forEach {
             assertTrue(it, ChemicalCode.isValid(it))
             assertTrue(it, ChemicalCode.needsBatch(it))
         }
@@ -32,7 +32,11 @@ class ChemicalCodeTest {
 
     @Test
     fun otherAlphanumericCodesAreValidWithoutBatch() {
-        listOf("GA9001YQV2243", "GA9ABCD19001", "ABC").forEach {
+        listOf(
+            "GA9ABCD1900", "GA9001YQV2243", "GA99389999", // GA, but last four >= 1900
+            "GA9ABCD184X", "GA123",                        // GA, but no four trailing digits
+            "X1849", "AGA1849", "ABC",                     // do not start with GA
+        ).forEach {
             assertTrue(it, ChemicalCode.isValid(it))
             assertFalse(it, ChemicalCode.needsBatch(it))
         }
