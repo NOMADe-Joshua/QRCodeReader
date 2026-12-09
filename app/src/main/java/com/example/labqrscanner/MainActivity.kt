@@ -2,7 +2,19 @@
 
 package com.example.labqrscanner
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import com.example.labqrscanner.update.LatestRelease
+import com.example.labqrscanner.update.UpdateChecker
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -164,6 +176,23 @@ fun MainScreen(repository: ScanRepository) {
     var showExportDialog by remember { mutableStateOf(false) }
     var showDeleteHistoryDialog by remember { mutableStateOf(false) }
     var editingComment by remember { mutableStateOf<ScanRecord?>(null) }
+    var updateCheck by remember { mutableStateOf<UpdateState?>(null) }
+
+    // Runs whenever the update button switches the state to Checking.
+    LaunchedEffect(updateCheck) {
+        if (updateCheck != UpdateState.Checking) return@LaunchedEffect
+        val installed = UpdateChecker.installedVersion(context)
+        updateCheck = try {
+            val latest = UpdateChecker.fetchLatest()
+            if (UpdateChecker.isNewer(latest.version, installed)) {
+                UpdateState.Available(installed, latest)
+            } else {
+                UpdateState.UpToDate(installed, latest)
+            }
+        } catch (e: Exception) {
+            UpdateState.Failed(installed)
+        }
+    }
 
     // Daily mode: the scanned bottle waiting for a status, and the bottle whose new
     // location is being scanned after it was marked Opened/Moved. Saveable, because
@@ -303,6 +332,9 @@ fun MainScreen(repository: ScanRepository) {
                     actionIconContentColor = Color.White
                 ),
                 actions = {
+                    IconButton(onClick = { updateCheck = UpdateState.Checking }) {
+                        Icon(Icons.Outlined.SystemUpdate, contentDescription = "Check for updates")
+                    }
                     if (!inventory) {
                         OutlinedButton(
                             onClick = { mode = AppMode.INVENTORY },
@@ -501,6 +533,10 @@ fun MainScreen(repository: ScanRepository) {
         )
     }
 
+    updateCheck?.let { state ->
+        UpdateDialog(state = state, onDismiss = { updateCheck = null })
+    }
+
     editingComment?.let { record ->
         RecordEditDialog(
             record = record,
@@ -514,6 +550,99 @@ fun MainScreen(repository: ScanRepository) {
             }
         )
     }
+}
+
+/* ---------------------------------------------------------------- update -- */
+
+private sealed interface UpdateState {
+    data object Checking : UpdateState
+    data class UpToDate(val installed: String, val latest: LatestRelease) : UpdateState
+    data class Available(val installed: String, val latest: LatestRelease) : UpdateState
+    data class Failed(val installed: String) : UpdateState
+}
+
+@Composable
+private fun UpdateDialog(state: UpdateState, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    fun open(url: String) {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+    val releaseUrl = when (state) {
+        is UpdateState.UpToDate -> state.latest.pageUrl
+        is UpdateState.Available -> state.latest.pageUrl
+        else -> UpdateChecker.LATEST_RELEASE_URL
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.SystemUpdate, contentDescription = null) },
+        title = {
+            Text(
+                when (state) {
+                    UpdateState.Checking -> "Checking for updates…"
+                    is UpdateState.UpToDate -> "App is up to date"
+                    is UpdateState.Available -> "New version available"
+                    is UpdateState.Failed -> "Could not check for updates"
+                }
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when (state) {
+                    UpdateState.Checking -> Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) { CircularProgressIndicator() }
+                    is UpdateState.UpToDate -> Text(
+                        "You have version ${state.installed}, the newest release."
+                    )
+                    is UpdateState.Available -> Text(
+                        "Version ${state.latest.version} is available, you have " +
+                            "${state.installed}. Download it now? Afterwards open the " +
+                            "downloaded file to install it; your scans are kept."
+                    )
+                    is UpdateState.Failed -> Text(
+                        "Please check the internet connection and try again " +
+                            "(installed: ${state.installed})."
+                    )
+                }
+                if (state != UpdateState.Checking) {
+                    Text(
+                        buildAnnotatedString {
+                            append("Latest release: ")
+                            withLink(
+                                LinkAnnotation.Url(
+                                    releaseUrl,
+                                    TextLinkStyles(
+                                        SpanStyle(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            textDecoration = TextDecoration.Underline
+                                        )
+                                    )
+                                )
+                            ) { append(releaseUrl.removePrefix("https://")) }
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (state is UpdateState.Available) {
+                Button(onClick = {
+                    open(state.latest.apkUrl ?: state.latest.pageUrl)
+                    onDismiss()
+                }) { Text("Download") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("OK") }
+            }
+        },
+        dismissButton = {
+            if (state is UpdateState.Available) {
+                TextButton(onClick = onDismiss) { Text("Not now") }
+            }
+        }
+    )
 }
 
 /** The scanned code, or null when the scanner was closed without a result. */
