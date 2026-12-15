@@ -16,19 +16,19 @@ enum class StatusFilter(
 ) {
     ALL(
         label = "All records",
-        description = "Opened/Moved, Trash and Used",
+        description = "Opened, Moved to, Trash and Used in experiment (ELN)",
         fileSuffix = "all",
         statuses = ScanStatus.daily.toSet()
     ),
     OPENED_AND_TRASH(
-        label = "Opened/Moved & Trash only",
-        description = "Everything except used-up bottles",
+        label = "Opened, Moved to & Trash only",
+        description = "Everything except bottles used in experiments",
         fileSuffix = "opened-trash",
-        statuses = setOf(ScanStatus.OPENED, ScanStatus.TRASH)
+        statuses = setOf(ScanStatus.OPENED, ScanStatus.MOVED, ScanStatus.TRASH)
     ),
     USED(
-        label = "Used only",
-        description = "Only bottles marked as used",
+        label = "Used in experiment (ELN) only",
+        description = "Only bottles marked as used in an experiment (ELN)",
         fileSuffix = "used",
         statuses = setOf(ScanStatus.USED)
     ),

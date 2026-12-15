@@ -198,22 +198,17 @@ fun MainScreen(repository: ScanRepository) {
         }
     }
 
-    // Silent check once per app start. It only speaks up when a newer release exists,
-    // and then at most once a day, so "Not now" is not answered on every start.
+    // Silent check on every app start. It only speaks up when a newer release exists.
     // Offline or GitHub unreachable: nothing is shown; the button still reports errors.
     var startupCheckDone by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (startupCheckDone) return@LaunchedEffect
         startupCheckDone = true
-        val prefs = context.getSharedPreferences("update_check", android.content.Context.MODE_PRIVATE)
-        val today = LocalDate.now().toString()
-        if (prefs.getString("last_prompt_day", null) == today) return@LaunchedEffect
         val installed = UpdateChecker.installedVersion(context)
         try {
             val latest = UpdateChecker.fetchLatest()
             if (UpdateChecker.isNewer(latest.version, installed) && updateCheck == null) {
                 updateCheck = UpdateState.Available(installed, latest)
-                prefs.edit().putString("last_prompt_day", today).apply()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -223,7 +218,7 @@ fun MainScreen(repository: ScanRepository) {
     }
 
     // Daily mode: the scanned bottle waiting for a status, and the bottle whose new
-    // location is being scanned after it was marked Opened/Moved. Saveable, because
+    // location is being scanned after it was marked Moved to. Saveable, because
     // the activity may be recreated while the camera is open.
     var pendingScan by rememberSaveable { mutableStateOf<String?>(null) }
     var locationScanFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -273,7 +268,7 @@ fun MainScreen(repository: ScanRepository) {
         val location = scannedText(result)
         if (location != null) {
             scope.launch {
-                repository.addScan(bottleId, ScanStatus.OPENED, location = location)
+                repository.addScan(bottleId, ScanStatus.MOVED, location = location)
                 refresh()
             }
         } else {
@@ -483,9 +478,10 @@ fun MainScreen(repository: ScanRepository) {
             onDismiss = { pendingScan = null },
             onStatusChosen = { status ->
                 pendingScan = null
-                if (status == ScanStatus.OPENED) {
-                    // Opened/Moved needs the location the bottle went to; the record is
-                    // saved only once that code has been scanned.
+                if (status == ScanStatus.MOVED) {
+                    // Moved to needs the location the bottle went to; the record is
+                    // saved only once that code has been scanned. Opened needs nothing
+                    // more: the record's date is the opening date.
                     locationScanFor = scannedText
                     locationLauncher.launch(
                         ScanActivity.intent(
@@ -873,6 +869,7 @@ private fun CodeBox(code: String) {
 private val ScanStatus.icon: ImageVector
     get() = when (this) {
         ScanStatus.OPENED -> Icons.Outlined.LockOpen
+        ScanStatus.MOVED -> Icons.Outlined.Place
         ScanStatus.TRASH -> Icons.Outlined.DeleteOutline
         ScanStatus.USED -> Icons.Outlined.CheckCircle
         ScanStatus.INVENTORY -> Icons.Outlined.Inventory2
@@ -881,6 +878,7 @@ private val ScanStatus.icon: ImageVector
 @Composable
 private fun ScanStatus.containerColor(): Color = when (this) {
     ScanStatus.OPENED -> MaterialTheme.colorScheme.secondaryContainer
+    ScanStatus.MOVED -> MaterialTheme.colorScheme.primaryContainer
     ScanStatus.TRASH -> MaterialTheme.colorScheme.errorContainer
     ScanStatus.USED -> MaterialTheme.colorScheme.tertiaryContainer
     ScanStatus.INVENTORY -> MaterialTheme.colorScheme.primaryContainer
@@ -889,6 +887,7 @@ private fun ScanStatus.containerColor(): Color = when (this) {
 @Composable
 private fun ScanStatus.contentColor(): Color = when (this) {
     ScanStatus.OPENED -> MaterialTheme.colorScheme.onSecondaryContainer
+    ScanStatus.MOVED -> MaterialTheme.colorScheme.onPrimaryContainer
     ScanStatus.TRASH -> MaterialTheme.colorScheme.onErrorContainer
     ScanStatus.USED -> MaterialTheme.colorScheme.onTertiaryContainer
     ScanStatus.INVENTORY -> MaterialTheme.colorScheme.onPrimaryContainer
@@ -908,7 +907,7 @@ private fun StatusChip(status: ScanStatus, modifier: Modifier = Modifier) {
         ) {
             Icon(status.icon, contentDescription = null, modifier = Modifier.size(15.dp))
             Text(
-                text = status.label,
+                text = status.shortLabel,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -941,7 +940,7 @@ private fun SummaryBar(records: List<ScanRecord>) {
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(status.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Text(status.shortLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
         }

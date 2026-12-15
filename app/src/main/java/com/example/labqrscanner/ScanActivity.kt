@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.labqrscanner.data.ChemicalCode
+import com.example.labqrscanner.data.PlaceCode
 import com.example.labqrscanner.ui.theme.LabQRScannerTheme
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -66,8 +67,8 @@ class ScanActivity : ComponentActivity() {
         const val EXTRA_SCANNED_TEXT = "scanned_text"
 
         /**
-         * True to scan a place (location) code instead of a bottle. Place codes are
-         * stored as they are, so any content is accepted, not only alphanumeric IDs.
+         * True to scan a place (location) code instead of a bottle. Only codes that
+         * [PlaceCode] accepts (GCORT...) are taken as places.
          */
         const val EXTRA_SCAN_PLACE = "scan_place"
 
@@ -161,6 +162,10 @@ private fun ScannerScreen(
                             value == rejectCode ->
                                 if (scanPlace) "That is the bottle - scan the place code"
                                 else "That is the place - scan a bottle"
+                            scanPlace && !PlaceCode.isValid(value) ->
+                                "Not a place code - place codes start with GCORT"
+                            !scanPlace && PlaceCode.isValid(value) ->
+                                "That is a place code - scan a bottle"
                             !scanPlace && !ChemicalCode.isValid(value) -> "Not readable"
                             else -> null
                         }
