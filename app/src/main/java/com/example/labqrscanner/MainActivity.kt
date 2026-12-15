@@ -128,6 +128,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.labqrscanner.data.ChemicalCode
+import com.example.labqrscanner.data.InventoryDuplicates
 import com.example.labqrscanner.data.ScanRecord
 import com.example.labqrscanner.data.ScanRepository
 import com.example.labqrscanner.data.ScanStatus
@@ -312,7 +313,16 @@ fun MainScreen(repository: ScanRepository) {
             if (ChemicalCode.needsBatch(bottle)) {
                 pendingInventory = PendingInventory(bottle, place, placeIsKept = true)
             } else {
-                saveInventory(bottle, place)
+                // Read from the database rather than from allRecords: the activity may
+                // have been recreated while the camera was open, and the list is then
+                // still empty when the result arrives.
+                scope.launch {
+                    if (InventoryDuplicates.find(repository.getAll(), bottle) != null) {
+                        pendingInventory = PendingInventory(bottle, place, placeIsKept = true)
+                    } else {
+                        saveInventory(bottle, place)
+                    }
+                }
             }
         } else {
             bottleAwaitingPlace = bottle
@@ -499,6 +509,9 @@ fun MainScreen(repository: ScanRepository) {
         ConfirmInventoryDialog(
             pending = pending,
             needsBatch = ChemicalCode.needsBatch(pending.bottle),
+            previous = remember(allRecords, pending) {
+                InventoryDuplicates.find(allRecords, pending.bottle)
+            },
             onSave = { keepPlace, batch ->
                 pendingInventory = null
                 if (keepPlace) pinnedPlace = pending.place
@@ -758,6 +771,8 @@ private data class PendingInventory(
 private fun ConfirmInventoryDialog(
     pending: PendingInventory,
     needsBatch: Boolean,
+    /** The earlier inventory scan of the same bottle, if it was already counted. */
+    previous: ScanRecord?,
     onSave: (keepPlace: Boolean, batch: String) -> Unit,
     onDiscard: () -> Unit
 ) {
@@ -770,6 +785,22 @@ private fun ConfirmInventoryDialog(
         title = { Text("Save inventory scan") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (previous != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp)
+                    ) {
+                        Text(
+                            text = InventoryDuplicates.warning(previous, pending.place),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
                 SectionLabel("Bottle")
                 CodeBox(pending.bottle)
                 SectionLabel("Place", topPadding = 14.dp)
